@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>VoxelCraft 3D</title>
+<style>
+html, body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #87ceeb;
+  font-family: Arial, sans-serif;
+  user-select: none;
+}
+
+#ui {
+  position: fixed;
+  top: 14px;
+  left: 14px;
+  z-index: 10;
+  color: white;
+  background: rgba(0,0,0,0.45);
+  padding: 12px 14px;
+  border-radius: 12px;
+  font-size: 14px;
+  line-height: 1.45;
+  backdrop-filter: blur(4px);
+}
+
+#ui h1 {
+  margin: 0 0 6px;
+  font-size: 20px;
+}
+
+#crosshair {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  color: white;
+  font-size: 28px;
+  z-index: 9;
+  text-shadow: 0 0 4px black;
+  pointer-events: none;
+}
+
+#message {
+  position: fixed;
+  left: 50%;
+  top: 42%;
+  transform: translate(-50%, -50%);
+  z-index: 20;
+  color: white;
+  background: rgba(0,0,0,0.65);
+  padding: 18px 24px;
+  border-radius: 16px;
+  font-size: 18px;
+  text-align: center;
+}
+
+#hotbar {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 8px;
+  z-index: 15;
+}
+
+.slot {
+  width: 76px;
+  height: 58px;
+  background: rgba(0,0,0,0.45);
+  color: white;
+  border: 2px solid rgba(255,255,255,0.25);
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  font-size: 12px;
+}
+
+.slot.active {
+  border-color: #fff;
+  background: rgba(255,255,255,0.22);
+  box-shadow: 0 0 14px rgba(255,255,255,0.5);
+}
+</style>
+</head>
+
+<body>
+<div id="ui">
+  <h1>VoxelCraft 3D</h1>
+  Click para jugar<br>
+  WASD: moverse · Mouse: mirar<br>
+  Espacio: saltar · Shift: correr<br>
+  Click izquierdo: romper bloque<br>
+  Click derecho: colocar bloque<br>
+  1-5: cambiar bloque
+</div>
+
+<div id="message">Click para entrar al mundo</div>
+<div id="crosshair">+</div>
+
+<div id="hotbar">
+  <div class="slot active">1<br>Pasto</div>
+  <div class="slot">2<br>Tierra</div>
+  <div class="slot">3<br>Piedra</div>
+  <div class="slot">4<br>Madera</div>
+  <div class="slot">5<br>Hojas</div>
+</div>
+
+<script type="module">
+import * as THREE from "https://unpkg.com/three@0.164.1/build/three.module.js";
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x8fd3ff);
+scene.fog = new THREE.Fog(0x8fd3ff, 45, 115);
+
+const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.1, 500);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+const hemi = new THREE.HemisphereLight(0xdff6ff, 0x334422, 1.2);
+scene.add(hemi);
+
+const sun = new THREE.DirectionalLight(0xffffff, 2.1);
+sun.position.set(35, 60, 25);
+sun.castShadow = true;
+sun.shadow.mapSize.width = 2048;
+sun.shadow.mapSize.height = 2048;
+sun.shadow.camera.left = -80;
+sun.shadow.camera.right = 80;
+sun.shadow.camera.top = 80;
+sun.shadow.camera.bottom = -80;
+scene.add(sun);
+
+const materials = {
+  grass: new THREE.MeshLambertMaterial({ color: 0x4caf50 }),
+  dirt: new THREE.MeshLambertMaterial({ color: 0x8d5a2b }),
+  stone: new THREE.MeshLambertMaterial({ color: 0x777777 }),
+  wood: new THREE.MeshLambertMaterial({ color: 0x8b5a2b }),
+  leaves: new THREE.MeshLambertMaterial({ color: 0x2e8b57 }),
+  sand: new THREE.MeshLambertMaterial({ color: 0xd8c078 }),
+  water: new THREE.MeshLambertMaterial({ color: 0x3aa7ff, transparent: true, opacity: 0.55 })
+};
+
+const blockTypes = ["grass", "dirt", "stone", "wood", "leaves"];
+let selectedBlock = "grass";
+let selectedIndex = 0;
+
+const slots = [...document.querySelectorAll(".slot")];
+
+function updateHotbar() {
+  slots.forEach((s, i) => s.classList.toggle("active", i === selectedIndex));
+}
+
+const geometry = new THREE.BoxGeometry(1, 1, 1);
+const blocks = new Map();
+const blockMeshes = [];
+
+function key(x, y, z) {
+  return `${x},${y},${z}`;
+}
+
+function getBlock(x, y, z) {
+  return blocks.get(key(x, y, z));
+}
+
+function addBlock(x, y, z, type = "grass") {
+  const k = key(x, y, z);
+  if (blocks.has(k)) return;
+
+  const mesh = new THREE.Mesh(geometry, materials[type]);
+  mesh.position.set(x, y, z);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.userData = { x, y, z, type };
+
+  scene.add(mesh);
+  blocks.set(k, mesh);
+  blockMeshes.push(mesh);
+}
+
+function removeBlock(mesh) {
+  if (!mesh || mesh.userData.type === "water") return;
+  const { x, y, z } = mesh.userData;
+  blocks.delete(key(x, y, z));
+  scene.remove(mesh);
+  const i = blockMeshes.indexOf(mesh);
+  if (i >= 0) blockMeshes.splice(i, 1);
+}
+
+function heightAt(x, z) {
+  const a = Math.sin(x * 0.22) * 2.2;
+  const b = Math.cos(z * 0.19) * 2.1;
+  const c = Math.sin((x + z) * 0.11) * 1.7;
+  return Math.floor(a + b + c + 3);
+}
+
+function generateWorld() {
+  const size = 34;
+
+  for (let x = -size; x <= size; x++) {
+    for (let z = -size; z <= size; z++) {
+      const h = heightAt(x, z);
+
+      for (let y = -3; y <= h; y++) {
+        let type = "stone";
+        if (y === h) type = h <= 2 ? "sand" : "grass";
+        else if (y > h - 3) type = "dirt";
+        addBlock(x, y, z, type);
+      }
+
+      if (h < 2) {
+        addBlock(x, 2, z, "water");
+      }
+
+      if (h > 2 && Math.random() < 0.025) {
+        makeTree(x, h + 1, z);
+      }
+    }
+  }
+}
+
+function makeTree(x, y, z) {
+  for (let i = 0; i < 4; i++) addBlock(x, y + i, z, "wood");
+
+  for (let dx = -2; dx <= 2; dx++) {
+    for (let dz = -2; dz <= 2; dz++) {
+      for (let dy = 2; dy <= 4; dy++) {
+        const dist = Math.abs(dx) + Math.abs(dz);
+        if (dist < 4 && Math.random() > 0.16) {
+          addBlock(x + dx, y + dy, z + dz, "leaves");
+        }
+      }
+    }
+  }
+}
+
+generateWorld();
+
+const player = {
+  position: new THREE.Vector3(0, 12, 0),
+  velocity: new THREE.Vector3(),
+  yaw: 0,
+  pitch: 0,
+  height: 1.75,
+  radius: 0.32,
+  onGround: false
+};
+
+camera.position.copy(player.position);
+camera.rotation.order = "YXZ";
+
+const keys = {};
+const message = document.getElementById("message");
+
+document.addEventListener("keydown", e => {
+  keys[e.code] = true;
+
+  if (e.code.startsWith("Digit")) {
+    const n = Number(e.code.replace("Digit", "")) - 1;
+    if (n >= 0 && n < blockTypes.length) {
+      selectedIndex = n;
+      selectedBlock = blockTypes[n];
+      updateHotbar();
+    }
+  }
+});
+
+document.addEventListener("keyup", e => keys[e.code] = false);
+
+document.body.addEventListener("click", () => {
+  document.body.requestPointerLock();
+});
+
+document.addEventListener("pointerlockchange", () => {
+  message.style.display = document.pointerLockElement === document.body ? "none" : "block";
+});
+
+document.addEventListener("mousemove", e => {
+  if (document.pointerLockElement !== document.body) return;
+
+  player.yaw -= e.movementX * 0.0022;
+  player.pitch -= e.movementY * 0.0022;
+  player.pitch = Math.max(-Math.PI / 2 + 0.05, Math.min(Math.PI / 2 - 0.05, player.pitch));
+
+  camera.rotation.y = player.yaw;
+  camera.rotation.x = player.pitch;
+});
+
+const raycaster = new THREE.Raycaster();
+raycaster.far = 6;
+
+document.addEventListener("mousedown", e => {
+  if (document.pointerLockElement !== document.body) return;
+
+  raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+  const hits = raycaster.intersectObjects(blockMeshes, false);
+  if (!hits.length) return;
+
+  const hit = hits[0];
+
+  if (e.button === 0) {
+    removeBlock(hit.object);
+  }
+
+  if (e.button === 2) {
+    const p = hit.object.position.clone();
+    const n = hit.face.normal.clone();
+    n.transformDirection(hit.object.matrixWorld);
+
+    const nx = Math.round(p.x + n.x);
+    const ny = Math.round(p.y + n.y);
+    const nz = Math.round(p.z + n.z);
+
+    const playerBlockX = Math.floor(player.position.x + 0.5);
+    const playerBlockY = Math.floor(player.position.y);
+    const playerBlockZ = Math.floor(player.position.z + 0.5);
+
+    const insidePlayer =
+      Math.abs(nx - playerBlockX) <= 0 &&
+      ny >= playerBlockY - 1 &&
+      ny <= playerBlockY + 1 &&
+      Math.abs(nz - playerBlockZ) <= 0;
+
+    if (!insidePlayer) addBlock(nx, ny, nz, selectedBlock);
+  }
+});
+
+document.addEventListener("contextmenu", e => e.preventDefault());
+
+function isSolidAt(x, y, z) {
+  const b = getBlock(Math.floor(x + 0.5), Math.floor(y + 0.5), Math.floor(z + 0.5));
+  if (!b) return false;
+  return b.userData.type !== "water" && b.userData.type !== "leaves";
+}
+
+function playerCollides(pos) {
+  const r = player.radius;
+  const minY = pos.y - player.height;
+  const maxY = pos.y - 0.1;
+
+  const points = [
+    [pos.x - r, minY, pos.z - r],
+    [pos.x + r, minY, pos.z - r],
+    [pos.x - r, minY, pos.z + r],
+    [pos.x + r, minY, pos.z + r],
+    [pos.x - r, maxY, pos.z - r],
+    [pos.x + r, maxY, pos.z - r],
+    [pos.x - r, maxY, pos.z + r],
+    [pos.x + r, maxY, pos.z + r]
+  ];
+
+  return points.some(p => isSolidAt(p[0], p[1], p[2]));
+}
+
+function moveAxis(axis, amount) {
+  const next = player.position.clone();
+  next[axis] += amount;
+
+  if (!playerCollides(next)) {
+    player.position.copy(next);
+  } else {
+    player.velocity[axis] = 0;
+  }
+}
+
+let last = performance.now();
+
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = Math.min((now - last) / 1000, 0.05);
+  last = now;
+
+  const forward = new THREE.Vector3(
+    -Math.sin(player.yaw),
+    0,
+    -Math.cos(player.yaw)
+  );
+
+  const right = new THREE.Vector3(
+    Math.cos(player.yaw),
+    0,
+    -Math.sin(player.yaw)
+  );
+
+  const move = new THREE.Vector3();
+
+  if (keys.KeyW) move.add(forward);
+  if (keys.KeyS) move.sub(forward);
+  if (keys.KeyD) move.add(right);
+  if (keys.KeyA) move.sub(right);
+
+  if (move.lengthSq() > 0) move.normalize();
+
+  const speed = keys.ShiftLeft || keys.ShiftRight ? 7.5 : 4.6;
+
+  player.velocity.x = move.x * speed;
+  player.velocity.z = move.z * speed;
+
+  player.velocity.y -= 22 * dt;
+
+  if (player.onGround && keys.Space) {
+    player.velocity.y = 8.2;
+    player.onGround = false;
+  }
+
+  moveAxis("x", player.velocity.x * dt);
+  moveAxis("z", player.velocity.z * dt);
+
+  const oldY = player.position.y;
+  moveAxis("y", player.velocity.y * dt);
+
+  if (oldY !== player.position.y && player.velocity.y < 0) {
+    player.onGround = false;
+  }
+
+  const groundCheck = player.position.clone();
+  groundCheck.y -= 0.08;
+
+  if (playerCollides(groundCheck)) {
+    player.onGround = true;
+    player.velocity.y = Math.max(0, player.velocity.y);
+  } else {
+    player.onGround = false;
+  }
+
+  if (player.position.y < -20) {
+    player.position.set(0, 18, 0);
+    player.velocity.set(0, 0, 0);
+  }
+
+  camera.position.copy(player.position);
+  renderer.render(scene, camera);
+}
+
+requestAnimationFrame(animate);
+
+window.addEventListener("resize", () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
